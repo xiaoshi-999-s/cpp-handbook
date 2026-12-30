@@ -27,11 +27,17 @@
     wrongOpenCh: new Set(),
     wrongOpenSec: new Set(),
     pendingQuizFocus: null, // { topicId, quizIdx }
+    pendingExtraFocus: null, // { topicId, extraIdx }
     confirmClearWrong: false,
+    searchQuery: '',
+    searchResults: [],
+    searchSelectedIdx: -1,
+    kbModalOpen: false,
     installPromptEvent: null
   };
 
   let clearConfirmTimer = null;
+  let searchIndex = [];
 
   function isDrawerViewport() {
     return window.innerWidth <= 1023;
@@ -612,10 +618,445 @@
     else bindReviewedTreeEvents(body, renderReviewedDrawer);
   }
 
-  // 渲染左侧三级大框折叠目录（每个大章节右侧带 一键全标 / 一键取消）
+  // ==================== 目录内极速全文检索索引与高亮 ====================
+  function escapeRegex(str) {
+    return String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  }
+
+  function buildSearchIndex() {
+    searchIndex = BOOK.topicOrder.map((id, orderIdx) => {
+      const t = BOOK.topicMap[id];
+      const titleText = (t.num ? `${t.num} ` : '') + t.title;
+      const pathText = `${t.chapterTitle} · ${t.sectionTitle}`;
+      const summaryText = stripFmt(t.summary || '');
+
+      const pointsTexts = [];
+      for (const item of (t.points || [])) {
+        if (typeof item === 'string') {
+          pointsTexts.push(stripFmt(item));
+        } else if (item && item.table) {
+          const cells = []
+            .concat(item.table.headers || [])
+            .concat(...(item.table.rows || []));
+          pointsTexts.push(stripFmt(cells.join(' · ')));
+        }
+      }
+
+      const distItems = (t.distinctions || []).map(d => {
+        const label = String(d[0] || '');
+        const head = stripFmt(d[1] || '');
+        const body = stripFmt(d[2] || '');
+        return { label, head, body, full: `${label} ${head}：${body}`, lower: `${label} ${head} ${body}`.toLowerCase() };
+      });
+
+      const mainProg = (t.program && t.program.code)
+        ? {
+            title: String(t.program.title || ''),
+            desc: stripFmt(t.program.desc || ''),
+            code: String(t.program.code || ''),
+            metaLower: `${t.program.title || ''} ${stripFmt(t.program.desc || '')}`.toLowerCase(),
+            codeLower: String(t.program.code || '').toLowerCase()
+          }
+        : null;
+
+      const extraProgs = (t.extraPrograms || []).map((ep, idx) => ({
+        idx,
+        tag: String(ep.tag || ''),
+        title: String(ep.title || ''),
+        desc: stripFmt(ep.desc || ''),
+        code: String(ep.code || ''),
+        metaLower: `${ep.tag || ''} ${ep.title || ''} ${stripFmt(ep.desc || '')}`.toLowerCase(),
+        codeLower: String(ep.code || '').toLowerCase()
+      }));
+
+      const quizItems = (t.quizzes || []).map((q, idx) => {
+        const qText = stripFmt(q.q || '');
+        const expText = stripFmt(q.exp || '');
+        const codeText = String(q.code || '');
+        return {
+          idx,
+          qText,
+          lower: `${qText} ${codeText} ${expText}`.toLowerCase()
+        };
+      });
+
+      const allLower = [
+        titleText,
+        pathText,
+        summaryText,
+        pointsTexts.join('\n'),
+        distItems.map(d => d.lower).join('\n'),
+        mainProg ? `${mainProg.metaLower}\n${mainProg.codeLower}` : '',
+        extraProgs.map(ep => `${ep.metaLower}\n${ep.codeLower}`).join('\n'),
+        quizItems.map(q => q.lower).join('\n')
+      ].join('\n').toLowerCase();
+
+      return {
+        id,
+        orderIdx,
+        titleText,
+        titleLower: titleText.toLowerCase(),
+        pathText,
+        pathLower: pathText.toLowerCase(),
+        summaryText,
+        summaryLower: summaryText.toLowerCase(),
+        pointsTexts,
+        pointsLowers: pointsTexts.map(p => p.toLowerCase()),
+        distItems,
+        mainProg,
+        extraProgs,
+        quizItems,
+        allLower
+      };
+    });
+  }
+
+  function makeSnippet(text, tokens, maxLen = 74) {
+    const clean = String(text || '').replace(/\s+/g, ' ').trim();
+    if (!clean) return '';
+    if (clean.length <= maxLen) return clean;
+    const lower = clean.toLowerCase();
+    let hitPos = -1;
+    for (const tk of tokens) {
+      const p = lower.indexOf(tk);
+      if (p !== -1 && (hitPos === -1 || p < hitPos)) hitPos = p;
+    }
+    if (hitPos === -1 || hitPos < maxLen - 22) {
+      return clean.slice(0, maxLen) + '…';
+    }
+    const start = Math.max(0, hitPos - 18);
+    const end = Math.min(clean.length, start + maxLen);
+    return (start > 0 ? '…' : '') + clean.slice(start, end) + (end < clean.length ? '…' : '');
+  }
+
+  function highlightTokens(text, tokens) {
+    const raw = String(text || '');
+    if (!tokens || !tokens.length) return FMT.escapeHtml(raw);
+    const uniq = Array.from(new Set(tokens.filter(Boolean))).sort((a, b) => b.length - a.length);
+    if (!uniq.length) return FMT.escapeHtml(raw);
+    const re = new RegExp(`(${uniq.map(escapeRegex).join('|')})`, 'gi');
+    let out = '';
+    let last = 0;
+    let m;
+    while ((m = re.exec(raw)) !== null) {
+      if (m.index > last) out += FMT.escapeHtml(raw.slice(last, m.index));
+      out += `<mark class="search-mark">${FMT.escapeHtml(m[0])}</mark>`;
+      last = m.index + m[0].length;
+    }
+    if (last < raw.length) out += FMT.escapeHtml(raw.slice(last));
+    return out;
+  }
+
+  function runSearch(query) {
+    const tokens = String(query || '').trim().toLowerCase().split(/\s+/).filter(Boolean);
+    if (!tokens.length) return [];
+
+    const matches = [];
+    for (const rec of searchIndex) {
+      let ok = true;
+      for (const tk of tokens) {
+        if (!rec.allLower.includes(tk)) { ok = false; break; }
+      }
+      if (!ok) continue;
+
+      let score = 0;
+      let hitTag = '';
+      let snippet = '';
+      let jumpExtraIdx = null;
+
+      const titleHasAll = tokens.every(tk => rec.titleLower.includes(tk));
+      const titleHitCount = tokens.filter(tk => rec.titleLower.includes(tk)).length;
+      if (titleHasAll) {
+        score += rec.titleLower.startsWith(tokens[0]) ? 120 : 90;
+      } else if (titleHitCount > 0) {
+        score += titleHitCount * 35;
+      }
+
+      // 优先检查拓展算法程序（如 冒泡排序、二分查找、杨辉三角 等）
+      for (const ep of rec.extraProgs) {
+        if (tokens.some(tk => ep.metaLower.includes(tk))) {
+          score += tokens.every(tk => ep.metaLower.includes(tk)) ? 58 : 34;
+          if (!hitTag) {
+            hitTag = '拓展程序';
+            snippet = `${ep.tag ? `[${ep.tag}] ` : ''}${ep.title}${ep.desc ? ' — ' + ep.desc : ''}`;
+          }
+          if (!titleHasAll && jumpExtraIdx === null) jumpExtraIdx = ep.idx;
+          break;
+        }
+      }
+
+      // 检查特殊语句与易混辨析（如 getline vs cin）
+      for (const d of rec.distItems) {
+        if (tokens.some(tk => d.lower.includes(tk))) {
+          score += tokens.every(tk => d.lower.includes(tk)) ? 46 : 28;
+          if (!hitTag) {
+            hitTag = '易混辨析';
+            snippet = d.full;
+          }
+          break;
+        }
+      }
+
+      // 检查主示例程序
+      if (rec.mainProg && tokens.some(tk => rec.mainProg.metaLower.includes(tk))) {
+        score += 32;
+        if (!hitTag) {
+          hitTag = '示例程序';
+          snippet = `${rec.mainProg.title}${rec.mainProg.desc ? ' — ' + rec.mainProg.desc : ''}`;
+        }
+      }
+
+      // 检查核心要点
+      for (let i = 0; i < rec.pointsLowers.length; i++) {
+        if (tokens.some(tk => rec.pointsLowers[i].includes(tk))) {
+          score += 24;
+          if (!hitTag) {
+            hitTag = '核心要点';
+            snippet = rec.pointsTexts[i];
+          }
+          break;
+        }
+      }
+
+      // 检查概述
+      if (tokens.some(tk => rec.summaryLower.includes(tk))) {
+        score += 20;
+        if (!hitTag) {
+          hitTag = '概述';
+          snippet = rec.summaryText;
+        }
+      }
+
+      // 检查拓展程序代码本身
+      if (!hitTag) {
+        for (const ep of rec.extraProgs) {
+          if (tokens.some(tk => ep.codeLower.includes(tk))) {
+            score += 18;
+            hitTag = '拓展代码';
+            snippet = `${ep.title}（代码中包含匹配语法）`;
+            if (!titleHasAll && jumpExtraIdx === null) jumpExtraIdx = ep.idx;
+            break;
+          }
+        }
+      }
+
+      // 检查主程序代码
+      if (!hitTag && rec.mainProg && tokens.some(tk => rec.mainProg.codeLower.includes(tk))) {
+        score += 14;
+        hitTag = '代码';
+        snippet = `${rec.mainProg.title}（代码中包含匹配语句）`;
+      }
+
+      // 检查自测题
+      if (!hitTag) {
+        for (const q of rec.quizItems) {
+          if (tokens.some(tk => q.lower.includes(tk))) {
+            score += 12;
+            hitTag = '易错题';
+            snippet = q.qText;
+            break;
+          }
+        }
+      }
+
+      // 仅匹配章节/标题时默认展示概述
+      if (!hitTag) {
+        score += tokens.some(tk => rec.pathLower.includes(tk)) ? 10 : 5;
+        hitTag = '知识点';
+        snippet = rec.summaryText;
+      }
+
+      matches.push({
+        id: rec.id,
+        orderIdx: rec.orderIdx,
+        titleText: rec.titleText,
+        pathText: rec.pathText,
+        hitTag,
+        snippet: makeSnippet(snippet, tokens),
+        tokens,
+        jumpExtraIdx,
+        score
+      });
+    }
+
+    matches.sort((a, b) => (b.score - a.score) || (a.orderIdx - b.orderIdx));
+    return matches;
+  }
+
+  function updateSearchInputUI() {
+    const input = document.getElementById('sidebar-search-input');
+    const clearBtn = document.getElementById('sidebar-search-clear');
+    const kbdHint = document.getElementById('sidebar-search-kbd');
+    const hasQuery = state.searchQuery.trim().length > 0;
+    if (input && input.value !== state.searchQuery) {
+      input.value = state.searchQuery;
+    }
+    if (clearBtn) clearBtn.style.display = hasQuery ? 'inline-flex' : 'none';
+    if (kbdHint) kbdHint.style.display = hasQuery ? 'none' : 'inline-flex';
+  }
+
+  function setSearchQuery(q) {
+    state.searchQuery = String(q || '');
+    state.searchResults = runSearch(state.searchQuery);
+    state.searchSelectedIdx = state.searchResults.length > 0 ? 0 : -1;
+    updateSearchInputUI();
+    renderSidebar();
+  }
+
+  function clearSearch(focusInput = false) {
+    state.searchQuery = '';
+    state.searchResults = [];
+    state.searchSelectedIdx = -1;
+    updateSearchInputUI();
+    renderSidebar();
+    const input = document.getElementById('sidebar-search-input');
+    if (input) {
+      if (focusInput) input.focus();
+      else input.blur();
+    }
+  }
+
+  function focusSearchInput() {
+    toggleKbModal(false);
+    if (state.sidebarHidden) {
+      state.sidebarHidden = false;
+      applySidebarVisibility();
+    }
+    const input = document.getElementById('sidebar-search-input');
+    if (input) {
+      // 延后一帧聚焦，避免按 '/' 快捷键触发聚焦时 '/' 字符被后续文本事件漏填进输入框
+      setTimeout(() => {
+        input.focus();
+        input.select();
+      }, 0);
+    }
+  }
+
+  function syncSearchSelectionUI() {
+    const tree = document.getElementById('sidebar-tree');
+    if (!tree) return;
+    const cards = tree.querySelectorAll('.search-result-card');
+    cards.forEach((card, i) => {
+      const sel = i === state.searchSelectedIdx;
+      card.classList.toggle('is-kb-selected', sel);
+      if (sel) card.scrollIntoView({ block: 'nearest' });
+    });
+  }
+
+  function focusPendingExtra() {
+    if (!state.pendingExtraFocus) return false;
+    const { topicId, extraIdx } = state.pendingExtraFocus;
+    if (state.route !== 'topic' || state.topicId !== topicId) return false;
+    state.pendingExtraFocus = null;
+    const wrap = document.getElementById('content-wrap');
+    if (!wrap) return false;
+    const card = wrap.querySelector(`.extra-progs-list [data-ide-card][data-extra-idx="${extraIdx}"]`);
+    if (!card) return false;
+    card.classList.remove('is-collapsed');
+    const lbl = card.querySelector('[data-ide-fold-label]');
+    if (lbl) lbl.textContent = '收起代码';
+    const toggleAllExtra = wrap.querySelector('#btn-toggle-all-extra');
+    if (toggleAllExtra) {
+      const cards = Array.from(wrap.querySelectorAll('.extra-progs-list [data-ide-card]'));
+      toggleAllExtra.textContent = cards.some(c => c.classList.contains('is-collapsed')) ? '全部展开' : '全部收起';
+    }
+    requestAnimationFrame(() => {
+      card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      card.classList.remove('ide-flash');
+      void card.offsetWidth;
+      card.classList.add('ide-flash');
+      setTimeout(() => card.classList.remove('ide-flash'), 1600);
+    });
+    return true;
+  }
+
+  function openSearchResult(res) {
+    if (!res) return;
+    state.pendingExtraFocus = res.jumpExtraIdx !== null
+      ? { topicId: res.id, extraIdx: res.jumpExtraIdx }
+      : null;
+    if (isDrawerViewport()) {
+      state.sidebarHidden = true;
+      applySidebarVisibility();
+    }
+    if (state.route === 'topic' && state.topicId === res.id) {
+      if (!focusPendingExtra()) {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }
+    } else {
+      window.location.hash = `#/topic/${res.id}`;
+    }
+  }
+
+  function renderSearchResults(tree) {
+    const results = state.searchResults;
+    const qTrim = state.searchQuery.trim();
+    if (!results.length) {
+      const samples = ['getline', '冒泡', '指针常量', '虚函数'];
+      tree.innerHTML = `<div class="search-empty-box">
+        <div>没有找到包含「<strong>${FMT.escapeHtml(qTrim)}</strong>」的知识点</div>
+        <div class="search-suggest-row">
+          ${samples.map(s => `<button class="ch-batch-btn" type="button" data-search-suggest="${FMT.escapeHtml(s)}">${FMT.escapeHtml(s)}</button>`).join('')}
+        </div>
+      </div>`;
+      tree.querySelectorAll('[data-search-suggest]').forEach(btn => {
+        btn.addEventListener('click', () => setSearchQuery(btn.dataset.searchSuggest));
+      });
+      return;
+    }
+
+    if (state.searchSelectedIdx >= results.length) state.searchSelectedIdx = 0;
+
+    let html = `<div class="search-status-bar">
+      <span>找到 ${results.length} 个匹配知识点</span>
+      <button class="ch-batch-btn" type="button" id="btn-search-reset-inline">恢复目录</button>
+    </div>
+    <div class="search-results-list">`;
+
+    results.forEach((res, idx) => {
+      const isDone = state.doneSet.has(res.id);
+      const isActive = state.route === 'topic' && state.topicId === res.id;
+      const isKbSel = idx === state.searchSelectedIdx;
+      html += `<div class="search-result-card ${isDone ? 'is-done' : ''} ${isActive ? 'is-active' : ''} ${isKbSel ? 'is-kb-selected' : ''}" data-search-idx="${idx}">
+        <div class="search-result-top">
+          <div class="search-result-title"><span class="topic-label-text">${highlightTokens(res.titleText, res.tokens)}</span></div>
+          <button class="plan-circle ${isDone ? 'checked' : ''}" type="button" data-search-circle="${res.id}" title="点击标记/取消复习完成" aria-label="标记复习完成">${isDone ? '✓' : ''}</button>
+        </div>
+        <div class="search-result-path">${highlightTokens(res.pathText, res.tokens)}</div>
+        ${res.snippet ? `<div class="search-result-snippet"><span class="search-hit-tag">${FMT.escapeHtml(res.hitTag)}</span>${highlightTokens(res.snippet, res.tokens)}</div>` : ''}
+      </div>`;
+    });
+
+    html += `</div>`;
+    tree.innerHTML = html;
+
+    tree.querySelector('#btn-search-reset-inline')?.addEventListener('click', () => clearSearch(false));
+
+    tree.querySelectorAll('[data-search-circle]').forEach(btn => {
+      btn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        toggleDone(btn.dataset.searchCircle);
+      });
+    });
+
+    tree.querySelectorAll('[data-search-idx]').forEach(card => {
+      card.addEventListener('click', () => {
+        const i = Number(card.dataset.searchIdx);
+        state.searchSelectedIdx = i;
+        openSearchResult(state.searchResults[i]);
+      });
+    });
+  }
+
+  // 渲染左侧三级大框折叠目录（搜索时切换为极速检索结果列表；每个大章节右侧带 一键全标 / 一键取消）
   function renderSidebar() {
     const tree = document.getElementById('sidebar-tree');
     if (!tree) return;
+    updateSearchInputUI();
+    if (state.searchQuery.trim().length > 0) {
+      renderSearchResults(tree);
+      return;
+    }
 
     let html = '';
     for (const ch of BOOK.chapters) {
@@ -1000,9 +1441,10 @@
   }
 
   // 生成可折叠的编译器彩色代码块 HTML
-  function renderIdeCardHtml(prog, copyId, startCollapsed) {
+  function renderIdeCardHtml(prog, copyId, startCollapsed, extraIdx) {
     const tagHtml = prog.tag ? `<span class="extra-prog-tag">${FMT.escapeHtml(prog.tag)}</span>` : '';
-    return `<section class="ide-card ${startCollapsed ? 'is-collapsed' : ''}" data-ide-card>
+    const extraAttr = Number.isInteger(extraIdx) ? ` data-extra-idx="${extraIdx}"` : '';
+    return `<section class="ide-card ${startCollapsed ? 'is-collapsed' : ''}" data-ide-card${extraAttr}>
       <div class="ide-header" data-ide-toggle>
         <div class="ide-title-group">
           <span class="ide-fold-arrow" aria-hidden="true">▶</span>
@@ -1085,7 +1527,7 @@
       const itemsHtml = t.extraPrograms.map((ep, ei) => {
         const key = `extra_${ei}`;
         codeStore[key] = ep.code;
-        return renderIdeCardHtml(ep, key, true);
+        return renderIdeCardHtml(ep, key, true, ei);
       }).join('');
       extraProgsHtml = `<section class="extra-progs-card">
         <div class="note-card-head">
@@ -1421,7 +1863,7 @@
     const wrap = document.getElementById('content-wrap');
     const crumb = document.getElementById('topbar-crumb');
 
-    let focusedQuiz = false;
+    let focusedTarget = false;
 
     if (route === 'topic' && arg && BOOK.topicMap[arg]) {
       state.route = 'topic';
@@ -1431,11 +1873,12 @@
       state.openSections.add(t.sectionId);
       if (crumb) crumb.textContent = `${t.chapterTitle} · ${t.num ? t.num + ' ' : ''}${t.title}`;
       renderTopic(wrap, arg);
-      focusedQuiz = focusPendingQuiz();
+      focusedTarget = focusPendingQuiz() || focusPendingExtra();
     } else {
       state.route = 'home';
       state.topicId = null;
       state.pendingQuizFocus = null;
+      state.pendingExtraFocus = null;
       if (crumb) crumb.textContent = 'C++ 教材同步极简手册';
       renderHome(wrap, true);
       updateGlobalClozeBtn();
@@ -1445,7 +1888,7 @@
     renderReviewedDrawer();
     syncMobileBottomBar();
     syncTopbarHeight();
-    if (!focusedQuiz) {
+    if (!focusedTarget) {
       window.scrollTo({ top: 0, behavior: 'instant' });
     }
   }
@@ -1493,10 +1936,168 @@
     });
   }
 
+  function toggleKbModal(forceOpen) {
+    const scrim = document.getElementById('kb-modal-scrim');
+    if (!scrim) return;
+    state.kbModalOpen = typeof forceOpen === 'boolean' ? forceOpen : !state.kbModalOpen;
+    scrim.classList.toggle('open', state.kbModalOpen);
+    scrim.setAttribute('aria-hidden', state.kbModalOpen ? 'false' : 'true');
+  }
+
+  function isTypingTarget(el) {
+    if (!el) return false;
+    const tag = el.tagName;
+    return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable;
+  }
+
+  function toggleClozeRevealAllKeyboard() {
+    const wrap = document.getElementById('content-wrap');
+    if (!wrap) return;
+    const activeCards = Array.from(wrap.querySelectorAll('[data-cloze-card].cloze-on'));
+    if (!activeCards.length) {
+      showToast('提示：先按 C 开启挖空模式，再按 R 一键揭晓/重遮');
+      return;
+    }
+    const allTerms = [];
+    activeCards.forEach(c => c.querySelectorAll('.key-term').forEach(el => allTerms.push(el)));
+    if (!allTerms.length) return;
+    const hasHidden = allTerms.some(el => !el.classList.contains('revealed'));
+    allTerms.forEach(el => el.classList.toggle('revealed', hasHidden));
+    updateClozeProgress();
+    showToast(hasHidden ? '已一键揭晓全部挖空重点' : '已重新遮挡全部挖空重点');
+  }
+
+  function setupSearchAndShortcuts() {
+    const input = document.getElementById('sidebar-search-input');
+    const clearBtn = document.getElementById('sidebar-search-clear');
+    const kbScrim = document.getElementById('kb-modal-scrim');
+
+    if (input) {
+      input.addEventListener('input', () => {
+        setSearchQuery(input.value);
+      });
+      input.addEventListener('keydown', (ev) => {
+        if (ev.key === 'ArrowDown' && state.searchResults.length > 0) {
+          ev.preventDefault();
+          state.searchSelectedIdx = (state.searchSelectedIdx + 1) % state.searchResults.length;
+          syncSearchSelectionUI();
+        } else if (ev.key === 'ArrowUp' && state.searchResults.length > 0) {
+          ev.preventDefault();
+          state.searchSelectedIdx = state.searchSelectedIdx <= 0
+            ? state.searchResults.length - 1
+            : state.searchSelectedIdx - 1;
+          syncSearchSelectionUI();
+        } else if (ev.key === 'Enter' && state.searchResults.length > 0) {
+          ev.preventDefault();
+          const pick = state.searchSelectedIdx >= 0 ? state.searchSelectedIdx : 0;
+          openSearchResult(state.searchResults[pick]);
+        } else if (ev.key === 'Escape') {
+          ev.preventDefault();
+          if (state.searchQuery.trim().length > 0) clearSearch(true);
+          else input.blur();
+        }
+      });
+    }
+
+    clearBtn?.addEventListener('click', () => clearSearch(true));
+    document.getElementById('btn-open-kb-help')?.addEventListener('click', () => toggleKbModal(true));
+    document.getElementById('btn-close-kb-help')?.addEventListener('click', () => toggleKbModal(false));
+    kbScrim?.addEventListener('click', (ev) => {
+      if (ev.target === kbScrim) toggleKbModal(false);
+    });
+
+    document.addEventListener('keydown', (ev) => {
+      // Ctrl+K / Cmd+K 在任何位置都能瞬间聚焦搜索框
+      if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && ev.key.toLowerCase() === 'k') {
+        ev.preventDefault();
+        focusSearchInput();
+        return;
+      }
+
+      if (ev.key === 'Escape') {
+        if (state.kbModalOpen) {
+          ev.preventDefault();
+          toggleKbModal(false);
+        } else if (state.reviewedDrawerOpen) {
+          ev.preventDefault();
+          state.reviewedDrawerOpen = false;
+          resetClearConfirm();
+          renderReviewedDrawer();
+        } else if (isDrawerViewport() && !state.sidebarHidden) {
+          ev.preventDefault();
+          state.sidebarHidden = true;
+          applySidebarVisibility();
+        }
+        return;
+      }
+
+      if (isTypingTarget(ev.target) || ev.ctrlKey || ev.metaKey || ev.altKey) return;
+
+      if (ev.key === '/') {
+        ev.preventDefault();
+        focusSearchInput();
+        return;
+      }
+
+      if (ev.key === '?' || ev.key === '？') {
+        ev.preventDefault();
+        toggleKbModal();
+        return;
+      }
+
+      if (state.kbModalOpen) return;
+
+      if (ev.key === '[' || ev.key === '\\') {
+        ev.preventDefault();
+        state.sidebarHidden = !state.sidebarHidden;
+        if (!isDrawerViewport()) {
+          try { localStorage.setItem(STORAGE_SIDEBAR, state.sidebarHidden ? '1' : '0'); } catch (e) {}
+        }
+        applySidebarVisibility();
+        return;
+      }
+
+      const low = ev.key.toLowerCase();
+      if (low === 'h') {
+        ev.preventDefault();
+        if (state.route !== 'home') window.location.hash = '#/home';
+        return;
+      }
+
+      if (state.route === 'topic' && state.topicId) {
+        if (low === 'c') {
+          ev.preventDefault();
+          toggleGlobalCloze();
+        } else if (low === 'r') {
+          ev.preventDefault();
+          toggleClozeRevealAllKeyboard();
+        } else if (low === 'd') {
+          ev.preventDefault();
+          toggleDone(state.topicId);
+          showToast(state.doneSet.has(state.topicId) ? '✓ 已标记本节复习完成' : '○ 已取消本节复习完成标注');
+        } else if (ev.key === 'ArrowLeft') {
+          const idx = BOOK.topicOrder.indexOf(state.topicId);
+          if (idx > 0) {
+            ev.preventDefault();
+            window.location.hash = `#/topic/${BOOK.topicOrder[idx - 1]}`;
+          }
+        } else if (ev.key === 'ArrowRight') {
+          const idx = BOOK.topicOrder.indexOf(state.topicId);
+          if (idx >= 0 && idx < BOOK.topicOrder.length - 1) {
+            ev.preventDefault();
+            window.location.hash = `#/topic/${BOOK.topicOrder[idx + 1]}`;
+          }
+        }
+      }
+    });
+  }
+
   function init() {
     loadState();
+    buildSearchIndex();
     applySidebarVisibility();
     setupTouchGestures();
+    setupSearchAndShortcuts();
     registerPwa();
 
     document.getElementById('btn-toggle-sidebar')?.addEventListener('click', () => {

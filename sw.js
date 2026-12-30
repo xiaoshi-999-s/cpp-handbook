@@ -1,5 +1,5 @@
 // C++ 学习笔记 PWA 离线缓存服务（网络优先 + 离线无缝兜底，支持手机/平板断网完整复习）
-const CACHE_NAME = 'cpp-notebook-pwa-v2';
+const CACHE_NAME = 'cpp-notebook-pwa-v3';
 const PRECACHE_URLS = [
   './',
   './index.html',

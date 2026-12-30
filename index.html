@@ -55,7 +55,25 @@
           <div class="reviewed-drawer-body" id="reviewed-drawer-body"></div>
         </div>
       </div>
+      <!-- 目录内极简极速搜索框：支持标题/要点/易混辨析/经典算法秒搜，不占顶栏空间 -->
+      <div class="sidebar-search-wrap">
+        <div class="sidebar-search-box" id="sidebar-search-box">
+          <svg class="search-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="11" cy="11" r="7.5"></circle>
+            <line x1="20" y1="20" x2="16.4" y2="16.4"></line>
+          </svg>
+          <input id="sidebar-search-input" class="sidebar-search-input" type="search" placeholder="搜知识点 / 语法 / 算法（如 getline、冒泡）" autocomplete="off" spellcheck="false" aria-label="搜索知识点、语法或算法程序" />
+          <kbd class="search-kbd" id="sidebar-search-kbd" title="按 / 或 Ctrl+K 快速聚焦搜索">/</kbd>
+          <button id="sidebar-search-clear" class="search-clear-btn" type="button" style="display:none;" title="清空搜索 (Esc)" aria-label="清空搜索">×</button>
+        </div>
+      </div>
       <div class="sidebar-scroll" id="sidebar-tree"></div>
+      <div class="sidebar-kb-foot" id="sidebar-kb-foot">
+        <span><kbd>/</kbd> 搜索</span>
+        <span><kbd>[</kbd> 目录</span>
+        <span><kbd>C</kbd> 挖空</span>
+        <button class="sidebar-kb-help-btn" id="btn-open-kb-help" type="button" title="查看全部快捷键 (按 ?)">? 快捷键</button>
+      </div>
     </aside>
 
     <!-- 手机/竖屏平板遮罩 -->
@@ -78,6 +96,27 @@
 
   <!-- 轻提示 -->
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <!-- 桌面端键盘快捷键速查浮卡（按 ? 打开，Esc 或点击空白处关闭） -->
+  <div class="kb-modal-scrim" id="kb-modal-scrim" aria-hidden="true">
+    <div class="kb-modal" role="dialog" aria-modal="true" aria-labelledby="kb-modal-title">
+      <div class="kb-modal-head">
+        <h2 id="kb-modal-title">键盘快捷键速查</h2>
+        <button class="ch-batch-btn" id="btn-close-kb-help" type="button" aria-label="关闭快捷键帮助">Esc 关闭</button>
+      </div>
+      <div class="kb-modal-grid">
+        <div class="kb-row"><span>聚焦目录极速搜索</span><span class="kb-keys"><kbd>/</kbd> 或 <kbd>Ctrl</kbd>+<kbd>K</kbd></span></div>
+        <div class="kb-row"><span>搜索结果上下选择 / 跳转</span><span class="kb-keys"><kbd>↑</kbd> <kbd>↓</kbd> / <kbd>Enter</kbd></span></div>
+        <div class="kb-row"><span>展开或隐藏左侧目录</span><span class="kb-keys"><kbd>[</kbd> 或 <kbd>\</kbd></span></div>
+        <div class="kb-row"><span>上一节 / 下一节（知识点页）</span><span class="kb-keys"><kbd>←</kbd> / <kbd>→</kbd></span></div>
+        <div class="kb-row"><span>一键开启 / 退出全页挖空</span><span class="kb-keys"><kbd>C</kbd></span></div>
+        <div class="kb-row"><span>挖空中全部揭晓 / 全部重遮</span><span class="kb-keys"><kbd>R</kbd></span></div>
+        <div class="kb-row"><span>标记 / 取消本节复习完成</span><span class="kb-keys"><kbd>D</kbd></span></div>
+        <div class="kb-row"><span>返回首页总览</span><span class="kb-keys"><kbd>H</kbd></span></div>
+        <div class="kb-row"><span>打开 / 关闭本速查表</span><span class="kb-keys"><kbd>?</kbd> / <kbd>Esc</kbd></span></div>
+      </div>
+    </div>
+  </div>
 
   <!-- 按教材完整目录分模块加载（支持离线 file:// 直接双击打开与 PWA 离线缓存） -->
   <script src="js/curriculum-registry.js"></script>
