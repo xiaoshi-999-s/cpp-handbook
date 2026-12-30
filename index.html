@@ -44,9 +44,12 @@
     <aside class="sidebar" id="sidebar" aria-label="教材章节目录导航">
       <div class="sidebar-header">
         <div class="sidebar-title">教材目录</div>
-        <button class="sidebar-progress" id="sidebar-progress" type="button" title="点击展开查看已复习的知识点（按章节分类）">0 / 0 已复习 ▾</button>
+        <div class="sidebar-header-pills">
+          <button class="sidebar-progress wrong-pill" id="sidebar-wrong-pill" type="button" style="display:none;" title="点击展开自动收录的错题本（按章节→子章节收纳）">错题 0</button>
+          <button class="sidebar-progress" id="sidebar-progress" type="button" title="点击展开查看已复习清单与错题本（按章节分类）">0 / 0 已复习 ▾</button>
+        </div>
       </div>
-      <!-- 点击复习个数后展开：仅显示已复习知识点，并按 大章节 -> 子章节 收纳 -->
+      <!-- 点击复习个数或错题角标后展开：支持在「已复习」与「错题本」之间切换，均按 大章节 -> 子章节 收纳 -->
       <div class="reviewed-drawer" id="reviewed-drawer" aria-hidden="true">
         <div class="reviewed-drawer-inner">
           <div class="reviewed-drawer-body" id="reviewed-drawer-body"></div>
